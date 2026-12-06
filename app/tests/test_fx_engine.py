@@ -8,7 +8,7 @@ import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.database import Base, get_db_session
-from app.main import app, get_fx_engine
+from main import app, get_fx_engine
 from app.services.fx_engine import FXEngine
 
 
