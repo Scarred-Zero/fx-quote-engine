@@ -1,0 +1,49 @@
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import TYPE_CHECKING
+import uuid
+
+from sqlalchemy import DateTime, Enum as SAEnum, Numeric, Uuid
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.core.database import Base
+from app.schemas.common import Currency, QuoteStatus
+
+if TYPE_CHECKING:
+    from app.models.transfer_record import TransferRecord
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class QuoteRecord(Base):
+    __tablename__ = "quotes"
+
+    quote_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, primary_key=True, default=uuid.uuid4
+    )
+    source_currency: Mapped[Currency] = mapped_column(SAEnum(Currency), nullable=False)
+    target_currency: Mapped[Currency] = mapped_column(SAEnum(Currency), nullable=False)
+    source_amount: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
+    mid_market_rate: Mapped[Decimal] = mapped_column(Numeric(24, 10), nullable=False)
+    client_rate: Mapped[Decimal] = mapped_column(Numeric(24, 10), nullable=False)
+    spread_percentage: Mapped[Decimal] = mapped_column(Numeric(10, 6), nullable=False)
+    fee_percentage: Mapped[Decimal] = mapped_column(Numeric(10, 6), nullable=False)
+    flat_fee_source: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
+    total_fee_source: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
+    net_source_amount: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
+    target_amount: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
+    status: Mapped[QuoteStatus] = mapped_column(
+        SAEnum(QuoteStatus), nullable=False, default=QuoteStatus.ACTIVE, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utc_now
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+
+    transfer: Mapped["TransferRecord | None"] = relationship(
+        back_populates="quote", uselist=False
+    )
