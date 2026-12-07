@@ -12,26 +12,28 @@ fx-quote-engine/
 │   │   ├── config.py
 │   │   └── database.py
 │   ├── models/
-│   │   ├── __init__.py
 │   │   ├── quote_record.py
-│   │   └── transfer_record.py
+│   │   ├── transfer_record.py
+│   │   └── __init__.py
 │   ├── schemas/
-│   │   ├── __init__.py
 │   │   ├── common.py
 │   │   ├── quote_record.py
-│   │   └── transfer_record.py
+│   │   ├── transfer_record.py
+│   │   └── __init__.py
 │   ├── services/
-│   │   ├── __init__.py
-│   │   └── fx_engine.py
-│   ├── tests/
-│   │   ├── __init__.py
-│   │   └── test_fx_engine.py
-│   └── main.py
+│   │   ├── fx_engine.py
+│   │   └── __init__.py
+│   └── tests/
+│       ├── test_fx_engine.py
+│       └── __init__.py
 ├── .gitignore
+├── .env.example
 ├── docker-compose.yml
 ├── Dockerfile
 ├── LICENSE
+├── main.py
 ├── pyproject.toml
+├── uv.lock
 └── README.md
 ```
 
@@ -42,7 +44,7 @@ fx-quote-engine/
 - `app/schemas/`: Pydantic v2 request/response contracts (`common.py`, `quote_record.py`, `transfer_record.py`).
 - `app/services/`: FX pricing engine, spread/fee calculator, and thread-safe TTL cache (`fx_engine.py`).
 - `app/tests/`: Async `pytest` test suite covering `Decimal` rounding, quote TTL expiration, and idempotency.
-- `app/main.py`: FastAPI application, structured error handlers, and API endpoints.
+- `main.py`: FastAPI application entry point with structured error handlers and API endpoints.
 
 ## Why `Decimal` and TTL Quote-Locking Matter
 

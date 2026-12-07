@@ -13,6 +13,7 @@ COPY pyproject.toml uv.lock* ./
 RUN if [ -f uv.lock ]; then uv sync --frozen --no-dev --no-install-project; else uv pip install --system --no-cache $(python -c "import tomllib; d=tomllib.load(open('pyproject.toml','rb')); print(' '.join(d['project']['dependencies']))"); fi
 
 COPY app ./app
+COPY main.py ./main.py
 COPY README.md LICENSE ./
 
 EXPOSE 8000
