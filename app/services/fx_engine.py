@@ -2,8 +2,6 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
-import random
-import threading
 from uuid import UUID, uuid4
 
 from app.core.config import settings
@@ -11,6 +9,13 @@ from app.domain.currency import Currency
 from app.domain.money import CURRENCY_SCALES, quantize_money, quantize_rate
 from app.domain.quote_lifecycle import QuoteStatus, normalize_utc
 from app.schemas.common import CurrencyPairRate, RatesResponse
+from app.services.rate_provider import (
+    ANCHOR_USD_RATES,
+    RateFetchResult,
+    RateProvider,
+    ResilientRateProvider,
+    SimulatedRateProvider,
+)
 
 __all__ = [
     "CURRENCY_SCALES",
@@ -46,14 +51,9 @@ class CalculatedQuote:
 
 
 class FXEngine:
-    """Rate provider and deterministic quote-pricing service."""
+    """Resilient FX rate consumer and deterministic quote-pricing service."""
 
-    ANCHOR_USD_RATES: dict[Currency, Decimal] = {
-        Currency.USD: Decimal("1.000000"),
-        Currency.NGN: Decimal("1550.000000"),
-        Currency.GBP: Decimal("0.785000"),
-        Currency.EUR: Decimal("0.920000"),
-    }
+    ANCHOR_USD_RATES: dict[Currency, Decimal] = dict(ANCHOR_USD_RATES)
 
     def __init__(
         self,
@@ -64,6 +64,10 @@ class FXEngine:
         seed: int | None = None,
         clock: Callable[[], datetime] = utc_now,
         flat_fees_by_source: Mapping[Currency | str, Decimal] | None = None,
+        rate_provider: RateProvider | ResilientRateProvider | None = None,
+        cache_ttl_seconds: int | None = None,
+        max_stale_seconds: int = 120,
+        fetch_timeout_seconds: float = 2.0,
     ) -> None:
         self.spread_percentage = spread_percentage
         self.fee_percentage = fee_percentage
@@ -81,46 +85,36 @@ class FXEngine:
                     raise ValueError(f"Unsupported currency: {currency!r}.") from exc
                 self.flat_fees_by_source[normalized_currency] = amount
         self._clock = clock
-        self._rng = random.Random(seed)
-        self._lock = threading.Lock()
-        self._last_tick_at: datetime | None = None
-        self._current_usd_rates: dict[Currency, Decimal] = dict(self.ANCHOR_USD_RATES)
+
+        effective_cache_ttl = (
+            cache_ttl_seconds if cache_ttl_seconds is not None else rate_refresh_seconds
+        )
+        if isinstance(rate_provider, ResilientRateProvider):
+            self._rate_provider = rate_provider
+        else:
+            upstream = rate_provider or SimulatedRateProvider(
+                refresh_seconds=rate_refresh_seconds,
+                seed=seed,
+                anchor_rates=self.ANCHOR_USD_RATES,
+            )
+            self._rate_provider = ResilientRateProvider(
+                upstream=upstream,
+                cache_ttl_seconds=effective_cache_ttl,
+                max_stale_seconds=max_stale_seconds,
+                fetch_timeout_seconds=fetch_timeout_seconds,
+                fallback_rates=self.ANCHOR_USD_RATES,
+            )
 
     def current_time_utc(self) -> datetime:
         return normalize_utc(self._clock())
 
-    def _refresh_rates_if_due_locked(self, now: datetime) -> None:
-        if self._last_tick_at is None:
-            self._current_usd_rates = dict(self.ANCHOR_USD_RATES)
-            self._last_tick_at = now
-            return
+    @property
+    def rate_status(self) -> RateFetchResult | None:
+        return self._rate_provider.last_result
 
-        elapsed = (now - self._last_tick_at).total_seconds()
-        if elapsed < self.rate_refresh_seconds:
-            return
-
-        ticks = int(elapsed // self.rate_refresh_seconds)
-        for _ in range(ticks):
-            for currency, anchor in self.ANCHOR_USD_RATES.items():
-                if currency == Currency.USD:
-                    continue
-                jitter_bps = self._rng.randint(-40, 40)
-                jitter_factor = Decimal("1") + (
-                    Decimal(jitter_bps) / Decimal("10000")
-                )
-                mean_reversion = (anchor - self._current_usd_rates[currency]) * Decimal(
-                    "0.15"
-                )
-                updated = (
-                    self._current_usd_rates[currency] * jitter_factor
-                ) + mean_reversion
-                self._current_usd_rates[currency] = quantize_rate(
-                    max(updated, anchor * Decimal("0.50"))
-                )
-
-        self._last_tick_at += timedelta(
-            seconds=ticks * self.rate_refresh_seconds
-        )
+    def _fetch_rate_snapshot(self, now: datetime | None = None) -> RateFetchResult:
+        current_time = normalize_utc(now if now is not None else self._clock())
+        return self._rate_provider.get_rates(current_time)
 
     def get_mid_market_rate(
         self, source: Currency, target: Currency, now: datetime | None = None
@@ -129,24 +123,20 @@ class FXEngine:
             raise ValueError("Source and target currencies must differ.")
 
         current_time = normalize_utc(now if now is not None else self._clock())
-        with self._lock:
-            self._refresh_rates_if_due_locked(current_time)
-            usd_per_source = self._current_usd_rates[source]
-            usd_per_target = self._current_usd_rates[target]
-            raw_cross_rate = usd_per_target / usd_per_source
-            return quantize_rate(raw_cross_rate), current_time
+        snapshot = self._fetch_rate_snapshot(current_time)
+        usd_per_source = snapshot.rates_by_usd[source]
+        usd_per_target = snapshot.rates_by_usd[target]
+        raw_cross_rate = usd_per_target / usd_per_source
+        return quantize_rate(raw_cross_rate), snapshot.as_of
 
     def apply_spread_to_rate(self, mid_market_rate: Decimal) -> Decimal:
-        spread_multiplier = Decimal("1") - (
-            self.spread_percentage / Decimal("100")
-        )
+        spread_multiplier = Decimal("1") - (self.spread_percentage / Decimal("100"))
         return quantize_rate(mid_market_rate * spread_multiplier)
 
     def get_all_rates(self, base_currency: Currency = Currency.USD) -> RatesResponse:
         now = self.current_time_utc()
-        with self._lock:
-            self._refresh_rates_if_due_locked(now)
-            tick_time = self._last_tick_at or now
+        snapshot = self._fetch_rate_snapshot(now)
+        as_of = snapshot.as_of
 
         pairs: list[CurrencyPairRate] = []
         spread_bps = int(
@@ -157,9 +147,9 @@ class FXEngine:
         for target in Currency:
             if target == base_currency:
                 continue
-            mid_rate, _ = self.get_mid_market_rate(
-                base_currency, target, now=tick_time
-            )
+            usd_per_base = snapshot.rates_by_usd[base_currency]
+            usd_per_target = snapshot.rates_by_usd[target]
+            mid_rate = quantize_rate(usd_per_target / usd_per_base)
             client_rate = self.apply_spread_to_rate(mid_rate)
             pairs.append(
                 CurrencyPairRate(
@@ -170,7 +160,7 @@ class FXEngine:
                     client_rate=client_rate,
                     spread_bps=spread_bps,
                     spread_percentage=self.spread_percentage,
-                    as_of=tick_time,
+                    as_of=as_of,
                 )
             )
 
@@ -187,16 +177,7 @@ class FXEngine:
         target_currency: Currency,
         source_amount: Decimal,
     ) -> CalculatedQuote:
-        """Calculate a quote with deterministic, currency-aware rounding.
-
-        Quantize the source amount first, calculate the raw percentage fee
-        from that amount, then quantize the flat fee, percentage fee, and
-        total fee in the source currency. Reject fees greater than or equal
-        to the source amount, subtract and quantize the net amount, quantize
-        the client rate to six decimal places before multiplication, and
-        finally quantize the target amount to its currency scale. All
-        quantization uses ROUND_HALF_UP.
-        """
+        """Calculate a quote with deterministic, currency-aware rounding."""
         if source_amount <= Decimal("0"):
             raise ValueError("source_amount must be greater than zero.")
         if source_currency == target_currency:
@@ -211,21 +192,15 @@ class FXEngine:
         flat_fee = quantize_money(
             self.flat_fees_by_source[source_currency], source_currency
         )
-        percentage_fee_raw = source_amount * (
-            self.fee_percentage / Decimal("100")
-        )
+        percentage_fee_raw = source_amount * (self.fee_percentage / Decimal("100"))
         percentage_fee = quantize_money(percentage_fee_raw, source_currency)
         total_fee = quantize_money(flat_fee + percentage_fee, source_currency)
 
         if total_fee >= source_amount:
             raise ValueError("source_amount is too small to cover transfer fees.")
 
-        net_source_amount = quantize_money(
-            source_amount - total_fee, source_currency
-        )
-        target_amount = quantize_money(
-            net_source_amount * client_rate, target_currency
-        )
+        net_source_amount = quantize_money(source_amount - total_fee, source_currency)
+        target_amount = quantize_money(net_source_amount * client_rate, target_currency)
         expires_at = created_at + timedelta(seconds=self.quote_ttl_seconds)
 
         return CalculatedQuote(

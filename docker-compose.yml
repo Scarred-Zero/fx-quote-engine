@@ -16,29 +16,43 @@ services:
       timeout: 5s
       retries: 10
 
-  fx-quote-engine:
+  prod:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: fx-quote-engine
+      target: prod
+    container_name: fx-quote-engine-prod
     env_file: .env
     depends_on:
       postgres:
-          condition: service_healthy
+        condition: service_healthy
     environment:
-        DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
-        AUTO_CREATE_TABLES: "false"
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      AUTO_CREATE_TABLES: "false"
     ports:
-        - "8000:8000"
-    command: >
-        sh -c "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000"
+      - "8000:8000"
     volumes:
       - fx_data:/app/data
+    command: >
+      sh -c "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 15s
       timeout: 5s
       retries: 3
+
+  test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: test
+    container_name: fx-quote-engine-test
+    profiles: ["test"]
+    env_file: .env
+    environment:
+      DATABASE_URL: "sqlite+aiosqlite:///:memory:"
+      AUTO_CREATE_TABLES: "true"
+    command: ["pytest", "-v"]
 
 volumes:
   fx_data:

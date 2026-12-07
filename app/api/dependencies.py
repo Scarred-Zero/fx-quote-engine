@@ -8,7 +8,6 @@ from app.services.fx_engine import FXEngine
 from app.services.quote_service import QuoteService
 from app.services.transfer_service import TransferService
 
-
 get_db = get_db_session
 
 default_fx_engine = FXEngine(
