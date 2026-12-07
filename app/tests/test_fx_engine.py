@@ -1,13 +1,19 @@
 from collections.abc import AsyncGenerator
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from uuid import UUID
+from unittest.mock import AsyncMock, Mock
 
 from httpx import ASGITransport, AsyncClient
 import pytest
 import pytest_asyncio
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.database import Base, get_db_session
+from app.models.quote_record import QuoteRecord
+from app.models.transfer_record import TransferRecord
+from app.schemas.common import Currency, QuoteStatus
 from main import app, get_fx_engine
 from app.services.fx_engine import FXEngine
 
@@ -91,6 +97,22 @@ async def test_exact_decimal_math_accuracy(
 
 
 @pytest.mark.asyncio
+async def test_health_and_rates_routes_remain_available(
+    test_env: tuple[AsyncClient, MutableClock, FXEngine],
+) -> None:
+    client, _, _ = test_env
+
+    health_response = await client.get("/health")
+    rates_response = await client.get("/api/v1/rates")
+
+    assert health_response.status_code == 200
+    assert health_response.json() == {"status": "ok"}
+    assert rates_response.status_code == 200
+    assert rates_response.json()["base_currency"] == "USD"
+    assert len(rates_response.json()["rates"]) == 3
+
+
+@pytest.mark.asyncio
 async def test_quote_expiration_enforced_after_ttl(
     test_env: tuple[AsyncClient, MutableClock, FXEngine],
 ) -> None:
@@ -167,3 +189,274 @@ async def test_idempotency_and_single_use_quote_enforcement(
     get_res = await client.get(f"/api/v1/transfers/{first_receipt['transfer_id']}")
     assert get_res.status_code == 200
     assert get_res.json()["transfer_id"] == first_receipt["transfer_id"]
+
+
+def test_flat_fee_overrides_are_isolated_per_engine() -> None:
+    first_engine = FXEngine(
+        flat_fees_by_source={Currency.USD: Decimal("3.25")}
+    )
+    second_engine = FXEngine(
+        flat_fees_by_source={Currency.USD: Decimal("1.00")}
+    )
+
+    assert first_engine.flat_fees_by_source[Currency.USD] == Decimal("3.25")
+    assert second_engine.flat_fees_by_source[Currency.USD] == Decimal("1.00")
+    assert first_engine.build_quote(
+        Currency.USD, Currency.GBP, Decimal("100.00")
+    ).flat_fee_source == Decimal("3.25")
+
+
+def test_quote_rounding_pipeline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = FXEngine(
+        fee_percentage=Decimal("0.50"),
+        flat_fees_by_source={Currency.USD: Decimal("0")},
+    )
+    quote_time = datetime(2026, 12, 6, 21, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        engine,
+        "get_mid_market_rate",
+        Mock(return_value=(Decimal("1"), quote_time)),
+    )
+    monkeypatch.setattr(
+        engine,
+        "apply_spread_to_rate",
+        Mock(return_value=Decimal("1.23456749")),
+    )
+
+    quote = engine.build_quote(
+        Currency.USD, Currency.GBP, Decimal("10.995")
+    )
+    assert quote.source_amount == Decimal("11.00")
+    assert quote.total_fee_source == Decimal("0.06")
+    assert quote.net_source_amount == Decimal("10.94")
+    assert quote.client_rate == Decimal("1.234567")
+
+    engine.fee_percentage = Decimal("0")
+    rate_quote = engine.build_quote(
+        Currency.USD, Currency.EUR, Decimal("100000")
+    )
+    assert rate_quote.target_amount == Decimal("123456.70")
+
+
+def test_get_mid_market_rate_normalizes_naive_now() -> None:
+    engine = FXEngine(seed=1)
+    naive_now = datetime(2026, 12, 6, 21, 0)
+
+    _, as_of = engine.get_mid_market_rate(
+        Currency.USD, Currency.GBP, now=naive_now
+    )
+
+    assert as_of == naive_now.replace(tzinfo=timezone.utc)
+    assert as_of.tzinfo == timezone.utc
+
+
+@pytest.mark.asyncio
+async def test_over_precision_quote_amount_returns_422(
+    test_env: tuple[AsyncClient, MutableClock, FXEngine],
+) -> None:
+    client, _, _ = test_env
+
+    response = await client.post(
+        "/api/v1/quotes",
+        json={
+            "source_currency": "USD",
+            "target_currency": "GBP",
+            "source_amount": "10.129",
+        },
+    )
+
+    assert response.status_code == 422
+    assert "decimal places" in response.json()["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_fee_at_or_above_source_amount_returns_400(
+    test_env: tuple[AsyncClient, MutableClock, FXEngine],
+) -> None:
+    client, _, _ = test_env
+
+    response = await client.post(
+        "/api/v1/quotes",
+        json={
+            "source_currency": "USD",
+            "target_currency": "GBP",
+            "source_amount": "2.50",
+        },
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "INVALID_QUOTE_PARAMETERS"
+
+
+@pytest.mark.asyncio
+async def test_transfer_executes_from_persisted_quote(
+    test_env: tuple[AsyncClient, MutableClock, FXEngine],
+) -> None:
+    client, _, _ = test_env
+    quote_response = await client.post(
+        "/api/v1/quotes",
+        json={
+            "source_currency": "USD",
+            "target_currency": "GBP",
+            "source_amount": "100.00",
+        },
+    )
+    assert quote_response.status_code == 201
+
+    transfer_response = await client.post(
+        "/api/v1/transfers/execute",
+        headers={"Idempotency-Key": "cold-cache-key-001"},
+        json={"quote_id": quote_response.json()["quote_id"]},
+    )
+
+    assert transfer_response.status_code == 201
+
+
+@pytest.mark.asyncio
+async def test_used_quote_past_expiration_returns_409(
+    test_env: tuple[AsyncClient, MutableClock, FXEngine],
+) -> None:
+    client, clock, _ = test_env
+    quote_response = await client.post(
+        "/api/v1/quotes",
+        json={
+            "source_currency": "USD",
+            "target_currency": "GBP",
+            "source_amount": "100.00",
+        },
+    )
+    quote_id = quote_response.json()["quote_id"]
+    first_transfer = await client.post(
+        "/api/v1/transfers/execute",
+        headers={"Idempotency-Key": "used-quote-key-001"},
+        json={"quote_id": quote_id},
+    )
+    assert first_transfer.status_code == 201
+    clock.advance(61)
+
+    response = await client.post(
+        "/api/v1/transfers/execute",
+        headers={"Idempotency-Key": "used-quote-key-002"},
+        json={"quote_id": quote_id},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "QUOTE_ALREADY_USED"
+
+
+@pytest.mark.asyncio
+async def test_missing_quote_returns_404_before_idempotency_replay(
+    test_env: tuple[AsyncClient, MutableClock, FXEngine],
+) -> None:
+    client, _, _ = test_env
+    quote_response = await client.post(
+        "/api/v1/quotes",
+        json={
+            "source_currency": "USD",
+            "target_currency": "GBP",
+            "source_amount": "100.00",
+        },
+    )
+    idempotency_key = "missing-quote-key-001"
+    first_transfer = await client.post(
+        "/api/v1/transfers/execute",
+        headers={"Idempotency-Key": idempotency_key},
+        json={"quote_id": quote_response.json()["quote_id"]},
+    )
+    assert first_transfer.status_code == 201
+
+    response = await client.post(
+        "/api/v1/transfers/execute",
+        headers={"Idempotency-Key": idempotency_key},
+        json={"quote_id": "00000000-0000-0000-0000-000000000001"},
+    )
+
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "QUOTE_NOT_FOUND"
+
+
+@pytest.mark.asyncio
+async def test_failed_quote_commit_does_not_persist_quote(
+    test_env: tuple[AsyncClient, MutableClock, FXEngine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = test_env
+
+    monkeypatch.setattr(
+        AsyncSession,
+        "commit",
+        AsyncMock(side_effect=RuntimeError("simulated commit failure")),
+    )
+
+    with pytest.raises(RuntimeError, match="simulated commit failure"):
+        await client.post(
+            "/api/v1/quotes",
+            json={
+                "source_currency": "USD",
+                "target_currency": "GBP",
+                "source_amount": "100.00",
+            },
+        )
+
+    session_generator = app.dependency_overrides[get_db_session]()
+    session = await anext(session_generator)
+    try:
+        records = (await session.execute(select(QuoteRecord))).scalars().all()
+    finally:
+        await session_generator.aclose()
+
+    assert records == []
+
+
+@pytest.mark.asyncio
+async def test_failed_transfer_commit_rolls_back_quote_state(
+    test_env: tuple[AsyncClient, MutableClock, FXEngine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = test_env
+    quote_response = await client.post(
+        "/api/v1/quotes",
+        json={
+            "source_currency": "USD",
+            "target_currency": "GBP",
+            "source_amount": "100.00",
+        },
+    )
+    quote_id = quote_response.json()["quote_id"]
+
+    monkeypatch.setattr(
+        AsyncSession,
+        "commit",
+        AsyncMock(
+            side_effect=RuntimeError("simulated transfer commit failure")
+        ),
+    )
+    with pytest.raises(RuntimeError, match="simulated transfer commit failure"):
+        await client.post(
+            "/api/v1/transfers/execute",
+            headers={"Idempotency-Key": "failed-transfer-key-001"},
+            json={"quote_id": quote_id},
+        )
+
+    session_generator = app.dependency_overrides[get_db_session]()
+    session = await anext(session_generator)
+    try:
+        quote = (
+            await session.execute(
+                select(QuoteRecord).where(QuoteRecord.quote_id == UUID(quote_id))
+            )
+        ).scalar_one()
+        transfer = (
+            await session.execute(
+                select(TransferRecord).where(
+                    TransferRecord.quote_id == UUID(quote_id)
+                )
+            )
+        ).scalar_one_or_none()
+    finally:
+        await session_generator.aclose()
+
+    assert quote.status == QuoteStatus.ACTIVE
+    assert transfer is None

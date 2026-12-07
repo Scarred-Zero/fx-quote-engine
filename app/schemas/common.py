@@ -1,26 +1,23 @@
 from datetime import datetime
 from decimal import Decimal
-from enum import Enum
 from typing import Literal
 
 from pydantic import BaseModel, field_validator
 
+from app.domain.currency import Currency
+from app.domain.money import CURRENCY_SCALES
+from app.domain.quote_lifecycle import QuoteStatus, TransferStatus
 
-class Currency(str, Enum):
-    NGN = "NGN"
-    USD = "USD"
-    GBP = "GBP"
-    EUR = "EUR"
-
-
-class QuoteStatus(str, Enum):
-    ACTIVE = "ACTIVE"
-    USED = "USED"
-    EXPIRED = "EXPIRED"
-
-
-class TransferStatus(str, Enum):
-    SETTLED = "SETTLED"
+__all__ = [
+    "CURRENCY_SCALES",
+    "Currency",
+    "CurrencyPairRate",
+    "ErrorDetail",
+    "ErrorResponse",
+    "QuoteStatus",
+    "RatesResponse",
+    "TransferStatus",
+]
 
 
 class CurrencyPairRate(BaseModel):

@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.domain.money import validate_currency_precision
 from app.schemas.common import Currency, QuoteStatus
 
 
@@ -14,13 +15,19 @@ class QuoteCreateRequest(BaseModel):
         gt=Decimal("0"),
         max_digits=20,
         decimal_places=6,
-        description="Positive source amount to convert.",
+        description=(
+            "Positive source amount to convert. Fractional digits must not exceed "
+            "the source currency's minor-unit precision."
+        ),
     )
 
     @model_validator(mode="after")
     def validate_distinct_currencies(self) -> "QuoteCreateRequest":
         if self.source_currency == self.target_currency:
             raise ValueError("source_currency and target_currency must be different.")
+        validate_currency_precision(
+            self.source_amount, self.source_currency.value
+        )
         return self
 
 

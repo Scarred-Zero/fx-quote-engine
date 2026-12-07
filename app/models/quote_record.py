@@ -7,7 +7,8 @@ from sqlalchemy import DateTime, Enum as SAEnum, Numeric, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
-from app.schemas.common import Currency, QuoteStatus
+from app.domain.currency import Currency
+from app.domain.quote_lifecycle import QuoteStatus
 
 if TYPE_CHECKING:
     from app.models.transfer_record import TransferRecord

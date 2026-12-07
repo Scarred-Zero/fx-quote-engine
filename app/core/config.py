@@ -22,5 +22,14 @@ class Settings(BaseSettings):
     flat_fee_eur: Decimal = Decimal("2.00")
     flat_fee_ngn: Decimal = Decimal("1500.00")
 
+    @property
+    def flat_fees_by_source(self) -> dict[str, Decimal]:
+        return {
+            "USD": self.flat_fee_usd,
+            "GBP": self.flat_fee_gbp,
+            "EUR": self.flat_fee_eur,
+            "NGN": self.flat_fee_ngn,
+        }
+
 
 settings = Settings()
