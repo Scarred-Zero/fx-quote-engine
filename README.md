@@ -111,16 +111,16 @@ fx-quote-engine/
 
 ## Financial Math, Lifecycle & Resilience Rules
 
-# Deterministic Rounding Pipeline: 
+### Deterministic Rounding Pipeline: 
 Source amounts must not exceed the source currency's minor-unit scale (USD/GBP/EUR: 0.01, NGN: 0.01 at 2 decimals; rates quantized to 6 decimal places). FXEngine.build_quote quantizes source_amount first, calculates percentage and flat fees in the source currency, rejects fees >= source_amount, computes net_source_amount, quantizes client_rate, and quantizes target_amount to the target currency scale—using ROUND_HALF_UP at each step.
 
-# Quote Lifecycle & TTL Enforcement: 
+### Quote Lifecycle & TTL Enforcement: 
 Quotes start ACTIVE with expires_at = created_at + quote_ttl_seconds (default 60s). Attempting to execute an expired quote transitions it to EXPIRED (with an audit event) and returns 410 Gone (QUOTE_EXPIRED). Once settled (USED), a quote cannot be reused under a different Idempotency-Key (409 Conflict).
 
-# Idempotent Retries: 
+### Idempotent Retries: 
 Replaying an Idempotency-Key with the same request payload/quote returns the original resource (idempotent_replay: true on transfer receipts); reusing the same key with a conflicting payload or different quote_id raises 409 Conflict (IDEMPOTENCY_CONFLICT or QUOTE_CONFLICT).
 
-# Rate Provider Resilience: 
+### Rate Provider Resilience: 
 ResilientRateProvider serves fresh cached rates within cache_ttl_seconds, enforces fetch_timeout_seconds around upstream calls, falls back to cached rates within max_stale_seconds (is_stale=True), and ultimately falls back to anchor USD rates if upstream remains unavailable.
 
 ## API Endpoints
