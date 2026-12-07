@@ -154,7 +154,6 @@ Configure settings via environment variables or a local .env file (see .env.exam
 Local Development (uv)
 
 ```
-Bash
 uv sync --group dev
 pytest -v
 uvicorn main:app --reload
@@ -165,7 +164,6 @@ uvicorn main:app --reload
 Ensure .env defines POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB, and DATABASE_URL (pointing to @postgres:5432/... inside the Compose network):
 
 ```
-PowerShell
 # Build and start PostgreSQL + prod API (runs `alembic upgrade head` before Uvicorn)
 docker compose up --build -d prod
 docker compose logs -f prod

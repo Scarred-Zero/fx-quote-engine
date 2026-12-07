@@ -31,8 +31,8 @@ CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
 
 FROM base AS test
 
-# Add dev/test dependencies (pytest, pytest-asyncio, httpx) into /opt/venv
-RUN uv sync --frozen --only-dev --no-install-project
+# Install runtime + dev dependencies (pytest, pytest-asyncio, httpx) into /opt/venv
+RUN uv sync --frozen --no-install-project
 
 COPY app/alembic.ini ./alembic.ini
 COPY app/alembic ./alembic

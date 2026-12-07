@@ -3,13 +3,19 @@ from collections.abc import AsyncGenerator
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import time
+from pathlib import Path
 from uuid import UUID
 
 from httpx import ASGITransport, AsyncClient
 import pytest
 import pytest_asyncio
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+from sqlalchemy.pool import StaticPool
 
 from app.core.database import Base, get_db_session
 from app.domain.currency import Currency
@@ -103,10 +109,15 @@ def test_resilient_provider_times_out_slow_upstream() -> None:
 
 
 @pytest_asyncio.fixture
-async def audit_env() -> (
-    AsyncGenerator[tuple[AsyncClient, Clock, async_sessionmaker[AsyncSession]], None]
-):
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:", future=True)
+async def audit_env(
+    tmp_path: Path,
+) -> AsyncGenerator[tuple[AsyncClient, Clock, async_sessionmaker[AsyncSession]], None]:
+    db_path = tmp_path / "audit_test.db"
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{db_path}",
+        future=True,
+        connect_args={"check_same_thread": False, "timeout": 30},
+    )
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
@@ -274,8 +285,15 @@ async def test_concurrent_transfer_attempts_on_same_quote_allow_only_one_settlem
     statuses = sorted(r.status_code for r in responses)
     assert statuses == [201, 409]
 
+    succeeded = [r for r in responses if r.status_code == 201]
+    assert len(succeeded) == 1
+    transfer_id = UUID(succeeded[0].json()["transfer_id"])
+
+    receipt_res = await client.get(f"/api/v1/transfers/{transfer_id}")
+    assert receipt_res.status_code == 200
+
     async with session_factory() as session:
-        transfers = (
+        by_quote = (
             (
                 await session.execute(
                     select(TransferRecord).where(
@@ -286,5 +304,17 @@ async def test_concurrent_transfer_attempts_on_same_quote_allow_only_one_settlem
             .scalars()
             .all()
         )
+        by_id = (
+            (
+                await session.execute(
+                    select(TransferRecord).where(
+                        TransferRecord.transfer_id == transfer_id
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
 
-    assert len(transfers) == 1
+    assert len(by_id) == 1
+    assert len(by_quote) == 1
