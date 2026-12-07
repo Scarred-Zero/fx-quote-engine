@@ -1,6 +1,6 @@
 # Real-Time FX & Cross-Border Quote Engine
 
-A modular **FastAPI** backend service for real-time FX rate quoting, 60-second TTL rate locking, exact `Decimal` spread/fee math, and idempotent cross-border transfer execution across `NGN`, `USD`, `GBP`, and `EUR`.
+A modular **FastAPI** backend service for real-time FX rate quoting, 60-second TTL rate locking, exact `Decimal` spread/fee math, and idempotent cross-border transfer execution across `NGN`, `USD`, `GBP`, and `EUR`. 
 
 
 ## Repository Structure

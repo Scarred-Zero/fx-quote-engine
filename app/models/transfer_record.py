@@ -25,20 +25,29 @@ class TransferRecord(Base):
         Uuid, primary_key=True, default=uuid.uuid4
     )
     quote_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid, ForeignKey("quotes.quote_id"), nullable=False, unique=True
+        Uuid,
+        ForeignKey("quotes.quote_id", ondelete="RESTRICT"),
+        nullable=False,
+        unique=True,
     )
     idempotency_key: Mapped[str] = mapped_column(
         String(128), nullable=False, unique=True, index=True
     )
-    source_currency: Mapped[Currency] = mapped_column(SAEnum(Currency), nullable=False)
-    target_currency: Mapped[Currency] = mapped_column(SAEnum(Currency), nullable=False)
+    source_currency: Mapped[Currency] = mapped_column(
+        SAEnum(Currency, name="currency_enum", native_enum=False), nullable=False
+    )
+    target_currency: Mapped[Currency] = mapped_column(
+        SAEnum(Currency, name="currency_enum", native_enum=False), nullable=False
+    )
     source_amount: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
     total_fee_source: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
     net_source_amount: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
     client_rate: Mapped[Decimal] = mapped_column(Numeric(24, 10), nullable=False)
     target_amount: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
     status: Mapped[TransferStatus] = mapped_column(
-        SAEnum(TransferStatus), nullable=False, default=TransferStatus.SETTLED
+        SAEnum(TransferStatus, name="transfer_status_enum", native_enum=False),
+        nullable=False,
+        default=TransferStatus.SETTLED,
     )
     executed_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now

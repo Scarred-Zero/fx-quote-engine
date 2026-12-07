@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, status
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Path, status
 
 from app.api.dependencies import (
     get_optional_idempotency_key,
@@ -28,3 +30,15 @@ async def create_quote(
         source_amount=payload.source_amount,
         idempotency_key=idempotency_key,
     )
+
+
+@router.get(
+    "/api/v1/quotes/{quote_id}/audit",
+    tags=["Quotes"],
+)
+async def get_quote_audit_trail(
+    quote_id: UUID = Path(..., description="UUID of the quote."),
+    quote_service: QuoteService = Depends(get_quote_service),
+) -> dict:
+    """Retrieve immutable audit events and snapshot link for a quote."""
+    return await quote_service.get_audit_trail(quote_id)

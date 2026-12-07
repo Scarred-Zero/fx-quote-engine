@@ -31,6 +31,10 @@ SessionLocal: async_sessionmaker[AsyncSession] = async_sessionmaker(
 
 
 async def init_db(target_engine: AsyncEngine = engine) -> None:
+    if not settings.auto_create_tables:
+        return
+    import app.models  # noqa: F401
+
     async with target_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await conn.run_sync(migrate_quote_idempotency_columns)

@@ -37,9 +37,7 @@ class TransferService:
         if replay is not None:
             return replay
 
-        quote = await self._unit_of_work.quotes.get_by_id(
-            quote_id, for_update=True
-        )
+        quote = await self._unit_of_work.quotes.get_by_id(quote_id, for_update=True)
         if quote is None:
             raise QuoteNotFound("Quote does not exist.")
 
@@ -70,20 +68,25 @@ class TransferService:
         if quote.status != QuoteStatus.ACTIVE:
             raise QuoteConflict("Quote is not in an executable state.")
 
-        if is_quote_expired(quote.expires_at, self._clock()):
-            await self._unit_of_work.quotes.expire(quote)
+        now = self._clock()
+        if is_quote_expired(quote.expires_at, now):
+            await self._unit_of_work.quotes.expire(quote, occurred_at=now)
             await self._unit_of_work.commit()
             raise QuoteExpired(
                 "Quote expired. Request a new quote to lock current FX rates."
             )
 
-        validate_quote_transition(quote.status, QuoteStatus.USED)
+        previous_status = quote.status
+        validate_quote_transition(previous_status, QuoteStatus.USED)
         quote.status = QuoteStatus.USED
         await self._unit_of_work.flush()
 
         try:
             transfer = await self._unit_of_work.transfers.create_for_quote(
-                quote, idempotency_key
+                quote,
+                idempotency_key,
+                previous_status=previous_status,
+                executed_at=now,
             )
             await self._unit_of_work.commit()
         except IntegrityError as exc:

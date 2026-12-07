@@ -11,7 +11,10 @@ class Settings(BaseSettings):
 
     app_name: str = "Real-Time FX & Cross-Border Quote Engine"
     app_version: str = "1.0.0"
-    database_url: str = "sqlite+aiosqlite:///./fx_engine.db"
+    database_url: str = (
+        "postgresql+asyncpg://fx_user:fx_password@localhost:5432/fx_quote_engine"
+    )
+    auto_create_tables: bool = True
 
     spread_percentage: Decimal = Decimal("1.50")
     fee_percentage: Decimal = Decimal("0.50")
