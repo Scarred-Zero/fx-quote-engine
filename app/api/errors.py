@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 
 from app.domain.exceptions import (
     DomainError,
+    IdempotencyConflict,
     InvalidStateTransition,
     InvalidQuoteParameters,
     QuoteAlreadyUsed,
@@ -22,6 +23,10 @@ _DOMAIN_ERROR_DETAILS: dict[Type[DomainError], tuple[int, str]] = {
     InvalidQuoteParameters: (
         status.HTTP_400_BAD_REQUEST,
         "INVALID_QUOTE_PARAMETERS",
+    ),
+    IdempotencyConflict: (
+        status.HTTP_409_CONFLICT,
+        "IDEMPOTENCY_CONFLICT",
     ),
     QuoteNotFound: (status.HTTP_404_NOT_FOUND, "QUOTE_NOT_FOUND"),
     TransferNotFound: (status.HTTP_404_NOT_FOUND, "TRANSFER_NOT_FOUND"),

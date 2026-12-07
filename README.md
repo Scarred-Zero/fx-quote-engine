@@ -61,6 +61,12 @@ fx-quote-engine/
 └── README.md
 ```
 
+## Architecture & Transfer Flow
+
+```mermaid
+
+```
+
 ## Project Layout
 
 - `app/core/`: Runtime configuration (`config.py`) and async SQLAlchemy database session/engine management (`database.py`).

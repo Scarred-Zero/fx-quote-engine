@@ -7,12 +7,14 @@ from unittest.mock import AsyncMock, Mock
 from httpx import ASGITransport, AsyncClient
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
+from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from app.core.database import Base, get_db_session
+from app.core.schema_migrations import migrate_quote_idempotency_columns
 from app.models.quote_record import QuoteRecord
 from app.models.transfer_record import TransferRecord
+from app.repositories.quotes import QuoteRepository
 from app.schemas.common import Currency, QuoteStatus
 from main import app, get_fx_engine
 from app.services.fx_engine import FXEngine
@@ -110,6 +112,56 @@ async def test_health_and_rates_routes_remain_available(
     assert rates_response.status_code == 200
     assert rates_response.json()["base_currency"] == "USD"
     assert len(rates_response.json()["rates"]) == 3
+
+
+@pytest.mark.asyncio
+async def test_quote_idempotency_replays_matching_payload(
+    test_env: tuple[AsyncClient, MutableClock, FXEngine],
+) -> None:
+    client, _, _ = test_env
+    headers = {"Idempotency-Key": "quote-idem-replay-001"}
+    payload = {
+        "source_currency": "USD",
+        "target_currency": "GBP",
+        "source_amount": "100.00",
+    }
+
+    original = await client.post("/api/v1/quotes", headers=headers, json=payload)
+    replay = await client.post("/api/v1/quotes", headers=headers, json=payload)
+
+    assert original.status_code == 201
+    assert replay.status_code == 201
+    assert replay.json() == original.json()
+
+
+@pytest.mark.asyncio
+async def test_quote_idempotency_rejects_different_payload(
+    test_env: tuple[AsyncClient, MutableClock, FXEngine],
+) -> None:
+    client, _, _ = test_env
+    headers = {"Idempotency-Key": "quote-idem-conflict-001"}
+    original = await client.post(
+        "/api/v1/quotes",
+        headers=headers,
+        json={
+            "source_currency": "USD",
+            "target_currency": "GBP",
+            "source_amount": "100.00",
+        },
+    )
+    conflicting = await client.post(
+        "/api/v1/quotes",
+        headers=headers,
+        json={
+            "source_currency": "USD",
+            "target_currency": "EUR",
+            "source_amount": "100.00",
+        },
+    )
+
+    assert original.status_code == 201
+    assert conflicting.status_code == 409
+    assert conflicting.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
 
 
 @pytest.mark.asyncio
@@ -347,7 +399,7 @@ async def test_used_quote_past_expiration_returns_409(
 
 
 @pytest.mark.asyncio
-async def test_missing_quote_returns_404_before_idempotency_replay(
+async def test_idempotency_key_for_different_quote_returns_conflict_before_lookup(
     test_env: tuple[AsyncClient, MutableClock, FXEngine],
 ) -> None:
     client, _, _ = test_env
@@ -373,8 +425,82 @@ async def test_missing_quote_returns_404_before_idempotency_replay(
         json={"quote_id": "00000000-0000-0000-0000-000000000001"},
     )
 
-    assert response.status_code == 404
-    assert response.json()["error"]["code"] == "QUOTE_NOT_FOUND"
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "QUOTE_CONFLICT"
+
+
+@pytest.mark.asyncio
+async def test_transfer_idempotency_replay_skips_quote_lock(
+    test_env: tuple[AsyncClient, MutableClock, FXEngine],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _ = test_env
+    quote_response = await client.post(
+        "/api/v1/quotes",
+        json={
+            "source_currency": "USD",
+            "target_currency": "GBP",
+            "source_amount": "100.00",
+        },
+    )
+    quote_id = quote_response.json()["quote_id"]
+    headers = {"Idempotency-Key": "transfer-fast-replay-001"}
+    original = await client.post(
+        "/api/v1/transfers/execute",
+        headers=headers,
+        json={"quote_id": quote_id},
+    )
+    assert original.status_code == 201
+
+    async def fail_if_quote_is_looked_up(
+        *_args: object, **_kwargs: object
+    ) -> QuoteRecord | None:
+        pytest.fail("idempotency replay must not query or lock the quote")
+
+    monkeypatch.setattr(QuoteRepository, "get_by_id", fail_if_quote_is_looked_up)
+    replay = await client.post(
+        "/api/v1/transfers/execute",
+        headers=headers,
+        json={"quote_id": quote_id},
+    )
+
+    assert replay.status_code == 201
+    assert replay.json()["transfer_id"] == original.json()["transfer_id"]
+    assert replay.json()["idempotent_replay"] is True
+
+
+@pytest.mark.asyncio
+async def test_transfer_idempotency_key_cannot_replay_another_quote(
+    test_env: tuple[AsyncClient, MutableClock, FXEngine],
+) -> None:
+    client, _, _ = test_env
+    quote_ids = []
+    for target_currency in ("GBP", "EUR"):
+        response = await client.post(
+            "/api/v1/quotes",
+            json={
+                "source_currency": "USD",
+                "target_currency": target_currency,
+                "source_amount": "100.00",
+            },
+        )
+        quote_ids.append(response.json()["quote_id"])
+
+    headers = {"Idempotency-Key": "transfer-mismatch-key-001"}
+    first = await client.post(
+        "/api/v1/transfers/execute",
+        headers=headers,
+        json={"quote_id": quote_ids[0]},
+    )
+    mismatch = await client.post(
+        "/api/v1/transfers/execute",
+        headers=headers,
+        json={"quote_id": quote_ids[1]},
+    )
+
+    assert first.status_code == 201
+    assert mismatch.status_code == 409
+    assert mismatch.json()["error"]["code"] == "QUOTE_CONFLICT"
 
 
 @pytest.mark.asyncio
@@ -460,3 +586,26 @@ async def test_failed_transfer_commit_rolls_back_quote_state(
 
     assert quote.status == QuoteStatus.ACTIVE
     assert transfer is None
+
+
+def test_existing_quotes_table_gets_idempotency_schema() -> None:
+    engine = create_engine("sqlite:///:memory:")
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql(
+                "CREATE TABLE quotes (quote_id VARCHAR(36) PRIMARY KEY)"
+            )
+            migrate_quote_idempotency_columns(connection)
+
+            columns = {
+                column["name"] for column in inspect(connection).get_columns("quotes")
+            }
+            unique_indexes = inspect(connection).get_indexes("quotes")
+
+        assert {"idempotency_key", "request_hash"} <= columns
+        assert any(
+            index["name"] == "uq_quotes_idempotency_key" and index["unique"]
+            for index in unique_indexes
+        )
+    finally:
+        engine.dispose()

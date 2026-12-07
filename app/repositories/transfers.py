@@ -1,15 +1,9 @@
 from uuid import UUID
 
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.domain.exceptions import QuoteConflict
-from app.domain.quote_lifecycle import (
-    QuoteStatus,
-    TransferStatus,
-    validate_quote_transition,
-)
+from app.domain.quote_lifecycle import TransferStatus
 from app.models.quote_record import QuoteRecord
 from app.models.transfer_record import TransferRecord
 
@@ -41,8 +35,7 @@ class TransferRepository:
 
     async def create_for_quote(
         self, quote: QuoteRecord, idempotency_key: str
-    ) -> tuple[TransferRecord, bool]:
-        validate_quote_transition(quote.status, QuoteStatus.USED)
+    ) -> TransferRecord:
         transfer = TransferRecord(
             quote_id=quote.quote_id,
             idempotency_key=idempotency_key,
@@ -55,19 +48,6 @@ class TransferRepository:
             target_amount=quote.target_amount,
             status=TransferStatus.SETTLED,
         )
-        quote.status = QuoteStatus.USED
         self._session.add(transfer)
-
-        try:
-            await self._session.commit()
-        except IntegrityError as exc:
-            await self._session.rollback()
-            raced_transfer = await self.get_by_idempotency_key(idempotency_key)
-            if raced_transfer is not None:
-                return raced_transfer, True
-            raise QuoteConflict(
-                "Quote was concurrently executed or idempotency conflict occurred."
-            ) from exc
-
-        await self._session.refresh(transfer)
-        return transfer, False
+        await self._session.flush()
+        return transfer

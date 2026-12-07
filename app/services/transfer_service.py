@@ -2,6 +2,8 @@ from collections.abc import Callable
 from datetime import datetime
 from uuid import UUID
 
+from sqlalchemy.exc import IntegrityError
+
 from app.domain.exceptions import (
     QuoteAlreadyUsed,
     QuoteConflict,
@@ -15,44 +17,47 @@ from app.domain.quote_lifecycle import (
     validate_quote_transition,
 )
 from app.models.transfer_record import TransferRecord
-from app.repositories.quotes import QuoteRepository
-from app.repositories.transfers import TransferRepository
+from app.repositories.unit_of_work import SqlAlchemyUnitOfWork
 from app.schemas.transfer_record import TransferReceiptResponse
 
 
 class TransferService:
     def __init__(
         self,
-        quotes: QuoteRepository,
-        transfers: TransferRepository,
+        unit_of_work: SqlAlchemyUnitOfWork,
         clock: Callable[[], datetime],
     ) -> None:
-        self._quotes = quotes
-        self._transfers = transfers
+        self._unit_of_work = unit_of_work
         self._clock = clock
 
     async def execute(
         self, quote_id: UUID, idempotency_key: str
     ) -> TransferReceiptResponse:
-        quote = await self._quotes.get_by_id(quote_id, for_update=True)
+        replay = await self._replay_if_present(quote_id, idempotency_key)
+        if replay is not None:
+            return replay
+
+        quote = await self._unit_of_work.quotes.get_by_id(
+            quote_id, for_update=True
+        )
         if quote is None:
             raise QuoteNotFound("Quote does not exist.")
 
-        existing_transfer = await self._transfers.get_by_idempotency_key(
-            idempotency_key
-        )
-        if existing_transfer is not None:
-            return self._to_response(existing_transfer, replay=True)
-
         if quote.status == QuoteStatus.USED:
+            replay = await self._replay_if_present(quote_id, idempotency_key)
+            if replay is not None:
+                return replay
             raise QuoteAlreadyUsed(
                 "Quote has already been executed and cannot be reused."
             )
 
-        completed_transfer = await self._transfers.get_completed_for_quote(
+        completed_transfer = await self._unit_of_work.transfers.get_completed_for_quote(
             quote.quote_id
         )
         if completed_transfer is not None:
+            replay = await self._replay_if_present(quote_id, idempotency_key)
+            if replay is not None:
+                return replay
             raise QuoteAlreadyUsed(
                 "Quote has already been executed and cannot be reused."
             )
@@ -66,19 +71,51 @@ class TransferService:
             raise QuoteConflict("Quote is not in an executable state.")
 
         if is_quote_expired(quote.expires_at, self._clock()):
-            await self._quotes.expire(quote)
+            await self._unit_of_work.quotes.expire(quote)
+            await self._unit_of_work.commit()
             raise QuoteExpired(
                 "Quote expired. Request a new quote to lock current FX rates."
             )
 
         validate_quote_transition(quote.status, QuoteStatus.USED)
-        transfer, replay = await self._transfers.create_for_quote(
-            quote, idempotency_key
+        quote.status = QuoteStatus.USED
+        await self._unit_of_work.flush()
+
+        try:
+            transfer = await self._unit_of_work.transfers.create_for_quote(
+                quote, idempotency_key
+            )
+            await self._unit_of_work.commit()
+        except IntegrityError as exc:
+            await self._unit_of_work.rollback()
+            try:
+                replay = await self._replay_if_present(quote_id, idempotency_key)
+            except QuoteConflict as conflict:
+                raise conflict from exc
+            if replay is not None:
+                return replay
+            raise QuoteConflict(
+                "Quote was concurrently executed or idempotency conflict occurred."
+            ) from exc
+
+        return self._to_response(transfer, replay=False)
+
+    async def _replay_if_present(
+        self, quote_id: UUID, idempotency_key: str
+    ) -> TransferReceiptResponse | None:
+        transfer = await self._unit_of_work.transfers.get_by_idempotency_key(
+            idempotency_key
         )
-        return self._to_response(transfer, replay=replay)
+        if transfer is None:
+            return None
+        if transfer.quote_id != quote_id:
+            raise QuoteConflict(
+                "Idempotency-Key was already used for a different quote."
+            )
+        return self._to_response(transfer, replay=True)
 
     async def get_receipt(self, transfer_id: UUID) -> TransferReceiptResponse:
-        transfer = await self._transfers.get_by_id(transfer_id)
+        transfer = await self._unit_of_work.transfers.get_by_id(transfer_id)
         if transfer is None:
             raise TransferNotFound("Transfer receipt not found.")
         return self._to_response(transfer, replay=False)

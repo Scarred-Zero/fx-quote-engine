@@ -15,17 +15,22 @@ class QuoteRepository:
         self, quote_id: UUID, *, for_update: bool = False
     ) -> QuoteRecord | None:
         statement = select(QuoteRecord).where(QuoteRecord.quote_id == quote_id)
-        if for_update:
+        if for_update and self._session.get_bind().dialect.name != "sqlite":
             statement = statement.with_for_update()
         return (await self._session.execute(statement)).scalar_one_or_none()
 
-    async def create(self, record: QuoteRecord) -> QuoteRecord:
+    async def get_by_idempotency_key(self, key: str) -> QuoteRecord | None:
+        statement = select(QuoteRecord).where(QuoteRecord.idempotency_key == key)
+        return (await self._session.execute(statement)).scalar_one_or_none()
+
+    async def add(self, record: QuoteRecord) -> None:
         self._session.add(record)
-        await self._session.commit()
+        await self._session.flush()
+
+    async def refresh(self, record: QuoteRecord) -> None:
         await self._session.refresh(record)
-        return record
 
     async def expire(self, quote: QuoteRecord) -> None:
         validate_quote_transition(quote.status, QuoteStatus.EXPIRED)
         quote.status = QuoteStatus.EXPIRED
-        await self._session.commit()
+        await self._session.flush()

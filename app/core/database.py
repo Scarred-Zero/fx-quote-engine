@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.orm import DeclarativeBase
 
 from app.core.config import settings
+from app.core.schema_migrations import migrate_quote_idempotency_columns
 
 
 class Base(DeclarativeBase):
@@ -32,6 +33,7 @@ SessionLocal: async_sessionmaker[AsyncSession] = async_sessionmaker(
 async def init_db(target_engine: AsyncEngine = engine) -> None:
     async with target_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(migrate_quote_idempotency_columns)
 
 
 async def get_db_session() -> AsyncGenerator[AsyncSession, None]:

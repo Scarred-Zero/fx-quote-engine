@@ -3,8 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import get_db_session
-from app.repositories.quotes import QuoteRepository
-from app.repositories.transfers import TransferRepository
+from app.repositories.unit_of_work import SqlAlchemyUnitOfWork
 from app.services.fx_engine import FXEngine
 from app.services.quote_service import QuoteService
 from app.services.transfer_service import TransferService
@@ -31,7 +30,7 @@ def get_quote_service(
     db: AsyncSession = Depends(get_db),
     fx_engine: FXEngine = Depends(get_fx_engine),
 ) -> QuoteService:
-    return QuoteService(QuoteRepository(db), fx_engine)
+    return QuoteService(SqlAlchemyUnitOfWork(db), fx_engine)
 
 
 def get_transfer_service(
@@ -39,8 +38,7 @@ def get_transfer_service(
     fx_engine: FXEngine = Depends(get_fx_engine),
 ) -> TransferService:
     return TransferService(
-        QuoteRepository(db),
-        TransferRepository(db),
+        SqlAlchemyUnitOfWork(db),
         clock=fx_engine.current_time_utc,
     )
 
@@ -54,4 +52,16 @@ def get_idempotency_key(
         description="Unique client key ensuring idempotent transfer execution.",
     ),
 ) -> str:
+    return idempotency_key
+
+
+def get_optional_idempotency_key(
+    idempotency_key: str | None = Header(
+        default=None,
+        alias="Idempotency-Key",
+        min_length=8,
+        max_length=128,
+        description="Optional unique client key for replay-safe quote creation.",
+    ),
+) -> str | None:
     return idempotency_key

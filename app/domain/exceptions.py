@@ -26,5 +26,9 @@ class QuoteConflict(DomainError):
     pass
 
 
+class IdempotencyConflict(DomainError):
+    pass
+
+
 class InvalidStateTransition(DomainError):
     pass

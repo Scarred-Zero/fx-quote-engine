@@ -3,7 +3,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 import uuid
 
-from sqlalchemy import DateTime, Enum as SAEnum, Numeric, Uuid
+from sqlalchemy import DateTime, Enum as SAEnum, Numeric, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -24,6 +24,10 @@ class QuoteRecord(Base):
     quote_id: Mapped[uuid.UUID] = mapped_column(
         Uuid, primary_key=True, default=uuid.uuid4
     )
+    idempotency_key: Mapped[str] = mapped_column(
+        String(128), nullable=True, unique=True
+    )
+    request_hash: Mapped[str] = mapped_column(String(64), nullable=True)
     source_currency: Mapped[Currency] = mapped_column(SAEnum(Currency), nullable=False)
     target_currency: Mapped[Currency] = mapped_column(SAEnum(Currency), nullable=False)
     source_amount: Mapped[Decimal] = mapped_column(Numeric(24, 8), nullable=False)
