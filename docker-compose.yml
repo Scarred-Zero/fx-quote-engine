@@ -4,20 +4,9 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: fx-quote-engine
-    env_file:
-      - .env
+    env_file: .env
     ports:
       - "8000:8000"
-    environment:
-      DATABASE_URL: ${DATABASE_URL:-sqlite+aiosqlite:///./data/fx_engine.db}
-      SPREAD_PERCENTAGE: ${SPREAD_PERCENTAGE:-1.50}
-      FEE_PERCENTAGE: ${FEE_PERCENTAGE:-0.50}
-      QUOTE_TTL_SECONDS: ${QUOTE_TTL_SECONDS:-60}
-      RATE_REFRESH_SECONDS: ${RATE_REFRESH_SECONDS:-15}
-      FLAT_FEE_USD: ${FLAT_FEE_USD:-2.50}
-      FLAT_FEE_GBP: ${FLAT_FEE_GBP:-2.00}
-      FLAT_FEE_EUR: ${FLAT_FEE_EUR:-2.00}
-      FLAT_FEE_NGN: ${FLAT_FEE_NGN:-1500.00}
     volumes:
       - fx_data:/app/data
     healthcheck:
