@@ -11,16 +11,16 @@ WORKDIR /app
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 # Install production dependencies into /opt/venv using lockfile
-COPY pyproject.toml uv.lock ./
+COPY --from=repo pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
 
 FROM base AS prod
 
-COPY app/alembic.ini ./alembic.ini
-COPY app/alembic ./alembic
-COPY app ./app
-COPY main.py README.md LICENSE ./
+COPY --from=repo app/alembic.ini ./alembic.ini
+COPY --from=repo app/alembic ./alembic
+COPY --from=repo app ./app
+COPY --from=repo main.py README.md LICENSE ./
 
 RUN mkdir -p /app/data
 
@@ -34,9 +34,9 @@ FROM base AS test
 # Install runtime + dev dependencies (pytest, pytest-asyncio, httpx) into /opt/venv
 RUN uv sync --frozen --no-install-project
 
-COPY app/alembic.ini ./alembic.ini
-COPY app/alembic ./alembic
-COPY app ./app
-COPY main.py pyproject.toml ./
+COPY --from=repo app/alembic.ini ./alembic.ini
+COPY --from=repo app/alembic ./alembic
+COPY --from=repo app ./app
+COPY --from=repo main.py pyproject.toml ./
 
 CMD ["pytest"]

@@ -20,9 +20,11 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      additional_contexts:
+        repo: ..
       target: prod
     container_name: fx-quote-engine-prod
-    env_file: .env
+    env_file: ../.env
     depends_on:
       postgres:
         condition: service_healthy
@@ -45,10 +47,12 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      additional_contexts:
+        repo: ..
       target: test
     container_name: fx-quote-engine-test
     profiles: ["test"]
-    env_file: .env
+    env_file: ../.env
     environment:
       DATABASE_URL: "sqlite+aiosqlite:///:memory:"
       AUTO_CREATE_TABLES: "true"

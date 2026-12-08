@@ -50,10 +50,11 @@ sequenceDiagram
 
 ```
 fx-quote-engine/
-├── alembic/
-│   ├── versions/
-│   └── env.py
 ├── app/
+│   ├── alembic/
+│   │   ├── versions/
+│   │   └── env.py
+│   ├── alembic.ini
 │   ├── api/
 │   │   ├── dependencies.py
 │   │   ├── errors.py
@@ -97,11 +98,12 @@ fx-quote-engine/
 │       ├── test_money.py
 │       ├── test_quote_lifecycle.py
 │       └── test_resilience_and_audit.py
+├── docker/
+│   ├── .dockerignore
+│   ├── Dockerfile
+│   └── docker-compose.yml
 ├── .env.example
 ├── .gitignore
-├── alembic.ini
-├── docker-compose.yml
-├── Dockerfile
 ├── LICENSE
 ├── main.py
 ├── pyproject.toml
@@ -147,7 +149,7 @@ Configure settings via environment variables or a local .env file (see .env.exam
 | `QUOTE_TTL_SECONDS` | `60` | Quote validity window in seconds before expiration. |
 | `RATE_REFRESH_SECONDS` | `15` | Simulated rate tick refresh interval in seconds. |
 | `FLAT_FEE_USD / GBP / EUR / NGN` | `2.50 / 2.00 / 2.00 / 1500.00` | Source-currency flat fees. |
-| `POSTGRES_USER / PASSWORD / DB` | — | Credentials used by the PostgreSQL service in `docker-compose.yml`. |
+| `POSTGRES_USER / PASSWORD / DB` | — | Credentials used by the PostgreSQL service in `docker/docker-compose.yml`. |
 
 ## Running Locally & With Docker
 
@@ -165,12 +167,12 @@ Ensure .env defines POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB, and DATABASE_
 
 ```
 # Build and start PostgreSQL + prod API (runs `alembic upgrade head` before Uvicorn)
-docker compose up --build -d prod
-docker compose logs -f prod
+docker compose -f docker/docker-compose.yml up --build -d prod
+docker compose -f docker/docker-compose.yml logs -f prod
 
 # Run the test suite in the `test` build target
-docker compose --profile test run --rm --build test
+docker compose -f docker/docker-compose.yml --profile test run --rm --build test
 
 # Stop and remove containers/network
-docker compose down --remove-orphans
+docker compose -f docker/docker-compose.yml down --remove-orphans
 ```
